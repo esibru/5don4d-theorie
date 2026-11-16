@@ -2916,9 +2916,9 @@ Ex: 📖 [Solution MongoDB](https://www.mongodb.com/docs/manual/core/materialize
 
 <!-- _class: transition  -->
 
-# Partie 06 — Distribution des données
+# Partie 06 — Introduction à la distribution des données
 
-## Introduction
+## Scalabilité, approche de réplication, synchrone vs asynchrone
 
 ### 5DON4D — Bases de données avancées
 
@@ -2965,7 +2965,7 @@ Même si de nombreuses bases NoSQL sont conçues pour les **clusters** :
 
 ---
 
-# On the road
+# En route
 
 ---
 
@@ -3133,7 +3133,7 @@ Quelle est la différence entre un nœud, un cluster et un datacenter ?
 >   |Théorème CAP||architecture logicielle|
 >   |---|---|---|
 >   |Disponibilité (pas de délais)|≠|haute disponibilité ou faible latence|
-> * **Cohérence (~~consistance~~)** - Chaque lecture reçoit la donnée la plus récente écrite, ou une erreur.
+> * **Cohérence (~~consistance~~)** - Chaque lecture reçoit la donnée la plus récente (dernière écriture), ou une erreur.
 >   |Théorème CAP||Transaction ACID|
 >   |---|---|---|
 >   |Cohérence de réplication ou linéarisable|≠|Cohérence logique|
@@ -3176,7 +3176,7 @@ La réplication consiste à conserver une copie des mêmes données sur plusieur
 
 > **Note**
 > - Le jeu de donnée peut tenir sur un seul nœud (pas de partition).
-> - l'enjeu réside dans le changement (pas de changement -> on copie et c'est fini).
+> - l'enjeu réside dans le changement (s'il n'y a pas de changement, alors on copie et c'est fini).
 * 3 approches : 
    * Réplication à *leader unique*
    * Réplication à *multi-leader*
@@ -3383,7 +3383,7 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 # Partie 07 — Gestion des erreurs
 
-## Nouveau follower, pannes, techniquesa de réplication
+## gestion des défaillances, cohérence et garantie de lecture
 
 ### 5DON4D — Bases de données avancées
 
@@ -3454,7 +3454,9 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 ---
 
-# Panne d'un follower
+# 1. Panne d'un follower
+
+---
 
 - Chaque **follower** conserve localement un **log des changements** reçus du leader.
 - Si un follower tombe et redémarre ou s'il y a un problème réseau
@@ -3465,13 +3467,15 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 ---
 
-# Panne du leader : failover
+# 2. Panne du leader : failover
+
+---
 
 ## Définition
 
 - Quand le **leader échoue**, un autre nœud doit prendre le relais.
 - Ce processus est appelé **failover** (ou reprise).
-- Il implique de :
+- Il implique 3 étapes :
   1. Promouvoir un nouveau leader
   2. Reconfigurer les clients
   3. Synchroniser les autres réplicas avec le nouveau leader
@@ -3485,9 +3489,9 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 ---
 
-## Failover automatique
+# Failover automatique
 
-### Étape 1 - Détecter la panne du leader
+## Étape 1 - Détecter la panne du leader
 
 - Causes possibles : crash, coupure réseau, panne de courant...
 - Pas de détection parfaite.
@@ -3497,7 +3501,7 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 ---
 
-### Étape 2 — Choisir un nouveau leader
+## Étape 2 — Choisir un nouveau leader
 
 - Peut se faire via :
   - une **élection** entre nœuds, ou
@@ -3509,7 +3513,7 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 ---
 
-### Étape 3 — Reconfiguration
+## Étape 3 — Reconfiguration
 
 - Les clients doivent envoyer leurs **writes** au nouveau leader.
 - L’ancien leader, s’il revient :
@@ -3518,7 +3522,7 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 ---
 
-## Problèmes possibles
+# Problèmes possibles
 
 ### 1.  **Pertes de données** (réplication asynchrone)
 
@@ -3526,6 +3530,8 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 - Si l'ancien leader revient,
   - Le nouveau leader a probablement reçu des writes conflictuel
   - Le plus courant → les writes non répliqués de l’ancien leader sont **supprimés**
+  
+> ⇒ problème de durabilité.
 
 ---
 
@@ -3582,14 +3588,14 @@ Combien de temps faut-il attendre avant de déclarer un nœud mort ?
 
 ---
 
-<!-- _class: cite -->
+1. Le **leader** applique les écritures et envoie les changements à ses **followers**.
+2. Ces changements sont enregistrés dans un **log de réplication**. 
 
-Le **leader** applique les écritures et envoie les changements à ses **followers**.
-Ces changements sont enregistrés dans un **log de réplication**. Comment transmettre ces logs ?
+> Comment transmettre ces logs ?
 
 ---
 
-# 1. Réplication basée sur les « statements » (SBR)
+# 1. Statement-based replication (SBR)
 
 - Le leader *log* chaque requête d'écriture (*statement*) qu'il a reçu et les transmet à ses followers.
    > Exemple de requêtes (modèle relationnel) : `INSERT`, `UPDATE`, `DELETE`, `REPLACE`.
@@ -3610,11 +3616,10 @@ Ces changements sont enregistrés dans un **log de réplication**. Comment trans
 
 ### Piste de solution
 
-- remplacer les fonctions non déterministes par avec une valeur fixe.
+- remplacer les fonctions non déterministes par une valeur fixe.
 
 Trop de cas annexes. 
 
-- MySQL v5.1 (défaut): ~~statement-based replication~~ ↦ Row-based replication (RBR)
    📖 [avantages et désavantage SBR et RBR]()
 - VoltDB l'utilise encore - cas exceptionnel
 
@@ -3671,7 +3676,7 @@ Le follower rejoue le WAL pour reconstruire l’état exact du leader.
 ex. Data warehouse (*change data capture*)
 
 ---
-
+<!-- La micro théorie sur les datawarehouse serait peut-être plus pertinente ici -->
 ### Change Data Capture (CDC)
 
 - Technique dérivée de la réplication logique.
@@ -3744,9 +3749,9 @@ En général : < 1s, mais peut atteindre plusieurs secondes ou minutes.
 > **Architecture read-scaling**
 > ↗ lecture → ↗ followers
 
-⚠️ Mais cette approche repose sur une **réplication asynchrone** (pq ?).
+⚠️ Mais cette approche repose sur une **réplication asynchrone**. 
 
-<!-- Dans le cas d'une approche de réplication synchrone, un seul nœud down ou isolé bloque tout le système. -->
+* > En effet, dans le cas d'une approche de réplication synchrone, un seul nœud down, lent ou isolé bloque tout le système.
 
 ---
 
@@ -3755,7 +3760,7 @@ En général : < 1s, mais peut atteindre plusieurs secondes ou minutes.
 - Si un follower est en retard :
   - il ne reflète pas encore les dernières écritures du leader.
 - Résultat :
-  - deux requêtes simultanées (leader vs follower) → **résultats différents**.
+  - deux requêtes simultanées (followers différents) → **résultats différents**.
 - C’est un état **temporairement incohérent** :
   > le système devient *eventually consistent* ; cohérent à terme.
 
@@ -3862,7 +3867,7 @@ Nous avons besoin de cohérence : *read-after-write* ou encore *read-your-write*
 ---
 
 
-## 3. consistent Prefix Reads
+## 3. Consistent Prefix Reads
 
 ### mise en situation
 
