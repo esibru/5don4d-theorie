@@ -3380,7 +3380,6 @@ Si tous les followers étaient synchrones, la panne d’un seul nœud bloquerait
 
 ---
 
-
 # Partie 07 — Gestion des erreurs
 
 ## gestion des défaillances, cohérence et garantie de lecture
@@ -3620,7 +3619,7 @@ Combien de temps faut-il attendre avant de déclarer un nœud mort ?
 
 Trop de cas annexes. 
 
-   📖 [avantages et désavantage SBR et RBR]()
+   📖 [avantages et désavantage SBR et RBR](https://dev.mysql.com/doc/mysql-replication-excerpt/5.7/en/replication-sbr-rbr.html)
 - VoltDB l'utilise encore - cas exceptionnel
 
 ---
@@ -3882,6 +3881,347 @@ Nous avons besoin de cohérence : *read-after-write* ou encore *read-your-write*
 ![h:500](./img/consistent_prefix_reads.png)
 
 </center>
+
+---
+
+## Consistent Prefix Reads
+
+> En cas de causalité, les écritures doivent toujours être lues dans l'ordre temporel.
+>
+> Si A précède B, on ne peut pas lire B avant A.
+
+Difficile à garantir lorsqu'il y a **plusieurs partitions (leader)** :
+- Pas d’ordre global entre partition (écriture).
+- Certaines partitions peuvent être plus à jour que d’autres.
+
+---
+
+# Partie 08 — Réplication multi-leader
+
+## Réplication multi-leader, sans leader (P2P), introduction au quorum.
+
+### 5DON4D — Bases de données avancées
+
+---
+
+# Réplication multi-leader
+
+---
+
+<!-- _class: transition2 -->
+Réplication Multi-Leader
+
+![h:300](./img/multi-leader_scheme.svg)
+
+---
+
+## Idées générales
+
+- Au lieu d’un **seul leader**, **plusieurs nœuds** acceptent des écritures.
+- Chaque leader est aussi **follower** des autres.
+- Avantage clé : écrire localement même si un lien réseau vers un autre DC est coupé.
+- Inconvénient majeur : **conflits d’écriture** possibles.
+
+---
+
+## Moins fréquent que la réplication avec un leader
+
+- En **monodatacenter**, la complexité dépasse souvent les gains.
+- Utile quand :
+  - multi-datacenters (ex: réplication géographique)
+  - clients **offline** (sync différée) 📱
+  - édition **collaborative** en **temps réel**
+
+---
+
+# Cas d'usage
+
+* Multi-datacenters
+* Client offline
+* Édition collaborative
+
+---
+
+## Cas d’usage — Multi-datacenters
+
+- **Single-leader** :
+  - toutes les écritures traversent l’Internet → **latence** élevée
+  - sensibilité aux pannes du datacenter leader
+- **Multi-leader** :
+  - écriture **locale**, réplication **asynchrone** inter-datacenter
+  - meilleure tolérance aux pannes/réseau
+- ⚠️ Risque : conflits entre datacenter → **résolution nécessaire**
+
+---
+
+<center>
+
+![h:550](./img/multi-leader_replication_x_multi-DC.png)
+</center>
+
+---
+
+### ⚠️ **Multi-leader = terrain dangereux**
+
+<small>**Contexte :** les implémentations multi-leader peuvent produire des conflits et effets de bord difficiles à diagnostiquer.</small>
+
+<center>
+
+![h:200](./img/hazard-area-op.png)
+
+</center>
+
+- Fonctionalité **rétrofit** dans beaucoup de SGBD → pas pensée dès la conception du système,
+donc moins robuste et plus sujette aux effets de bord.
+- **Intéractions surprenantes** avec d’autres features : clés **auto-incrémentées**, **triggers**, **contraintes d’intégrité**…
+
+> **Recommandation** : à éviter si possible, sauf besoin fort et maîtrise des risques.
+
+---
+## Cas d’usage — Clients offline (calendrier)
+
+- Chaque appareil = db interne agit comme mini-leader local.
+- Modifs en local, **sync asynchrone** quand réseau dispo.
+- Lag de quelques **heures/jours** possible.
+- Modèle conceptuel ≈ multi-DC « extrême ».
+- Exemples historiques : calendriers.
+
+> et google doc ?
+
+---
+
+![bg left:33%](./img/google-doc_logo.svg)
+
+## Cas d’usage — Édition collaborative
+
+- Plusieurs éditeurs → **écritures concurrentes**
+- Changements fins (ex. **frappe par frappe**), (pas de modification offline)
+- Besoin de **résolution de conflits** (algos dédiés)
+- Alternative : verrou (équivaut à single-leader + transactions)
+
+---
+
+# Prise en charge des conflits
+
+---
+
+### Deux leaders modifient **la même donnée** en parallèle
+
+<center>
+
+![h:400](./img/multi-leader_conflict.png)
+</center>
+
+---
+
+## Détection de conflit **Synchrone** & **Asynchrone**
+
+<div class="columns">
+<div>
+
+### Un leader (synchrone)
+
+Le 2ème write
+- est mis en attente
+- ou annulée
+
+</div>
+<div>
+
+### Multi-leader (asynchrone)
+
+Les deux writes **réussissent**, conflit détecté **plus tard**
+
+</div>
+</div>
+
+> ## 💡 Réplication synchrone entre leader ?
+> Perte du principal avantage : écritures indépendantes
+> ⇒ 🛑 Utiliser un seul leader !
+
+---
+
+## Évitement de conflit
+
+### Observation
+
+> ℹ️ Beaucoup d'implémentation multi-leader implémentent mal la gestion des conflits
+
+### Appliquer une gestion d'évitement de conflits ✅
+
+* 💡 Router toutes les écritures d’un **même enregistrement** vers **un leader désigné**
+   > *ex:* Données personnelles utilisateur dans un « home Datacenter » (parfait pour optimisation géographique)
+
+* ⚠️ Re-routage possible (panne datacenter, déménagement utilisateur...)
+⇒ retour du risque de conflits
+
+---
+
+## Converger vers un état cohérent
+
+### Un leader
+> Les écritures sont appliquées selon un ordre unique, défini par le traitement du leader.
+
+### Plusieurs leaders
+> Chaque nœud peut appliquer les écritures dans un ordre différent, ce qui conduit à plusieurs ordonnancements équivalents mais potentiellement divergents.
+
+---
+
+### Objectif :
+> **Tous les réplicas** doivent résoudre les conflits de manière à finir avec le **même état final**.
+
+- Approches communes :
+  - **LWW** (*Last Write Wins*) via timestamp/ID max → simple mais **perte de données**
+  - **Priorité du # de répliques** (ID de nœud) → aussi perte potentielle
+    - <span class="math"> x </span> répliques avec`v:2`
+    - <span class="math"> y </span> répliques avec `v:1`
+    - si <span class="math"> x < y </span> alors `v:1`
+  - **Fusion** des valeurs (ex. concat triée) → dépend du domaine
+  - **Conflit enregistré**, résolu plus tard (prompt à l'utilisateur/code applicatif)
+
+---
+
+## Logiques de résolution personnalisée
+
+- **On write** : detection de conflit ↦ handler de conflit (rapide, *non interactif*)
+- **On read** : renvoyer versions multiples → app décide (peut impliquer l’utilisateur)
+> *Granularité*
+> Souvent par **ligne/document**, pas de transaction entière
+⇒ Chaque écriture est traitée séparément
+
+---
+
+### Résolution automatique (compliqué 🤯)
+
+> **Cas d'école**
+>  Pannier amazon qui conserve les items ajoutés mais peut manquer des supprissions de certains articles.
+
+> ### État de l'art en 2017
+> - **CRDTs** : famille de structures de données modifiées - de manière concurrente - sans conflit (compteurs, sets, listes...) (merge 2-voies)
+> - **Mergeable persistent data structures** : tracking de l'historique + merge 3-voies (git)
+> - **Operational Transformation (OT)** : édition collaborative (suite d'élément - ex: suite de caractères (Google Doc)
+
+---
+
+## Exemple de conflits
+
+- Modification d'un même champ.
+- Réservation d'une chambre d'hotel
+- ...
+
+---
+
+# Topologies multi-leaders
+
+> **Topologie de réplication**
+> Descrit les chemins de communication que les requêtes d'écriture doivent traverser pour se propager d'un leader aux autres leaders.
+
+> Cas nb leaders ≤ 2 identiques
+
+---
+
+<center>
+
+![h:280](./img/multi-leader_topology.png)
+</center>
+
+- **Ring (cercle)** : chaque leader transmet à un et un seul voisin.
+- **Star / arbre** : un seul leader reçoit et transmet aux autres leaders.
+- **All-to-all** : chaque leader transmet à tous les autres.
+> Tag d’ID de nœuds traversés dans le log pour prévenir les boucles (pensez au parcours de graphe en 3alg3).
+
+---
+
+### Tolérance aux pannes & Ordonnancement
+
+- **Ring & Star** : panne d’un nœud → propagation interrompue
+- **All-to-all** : meilleure résilience (évite le single point of failure), mais **désordre d’arrivée** possible
+⇒ Problème de **causalité** :
+  - un **UPDATE** peut arriver avant l’**INSERT** correspondant sur un nœud
+  - horloges insuffisantes → besoin de **version vectors** / suivi causal
+
+---
+<center>
+
+![h:450](./img/all_to_all_causality.png)
+</center>
+
+⚠️ Attention souvent pas ou mal géré. Toujours vérifier la prise en charge de ce type de conflits par le sgbd si important pour l'application.
+
+---
+
+# Réplication sans leader
+
+---
+
+## Réplication sans leader.
+
+<center>
+
+![h:300](./img/leaderless_scheme.svg)
+</center>
+
+
+
+---
+
+## Idées générales
+
+- Pas de **leader** : **n’importe quel replica** peut accepter des écritures.
+- Le client envoie aux **plusieurs réplicas** (via un **coordinateur** léger).
+- Pas d’**ordre global** imposé → conséquences sur cohérence et résolutions de conflits.
+- Exemples : **Cassandra**, **Riak**, **Voldemort** (inspirés de **Amazon Dynamo**).
+
+---
+
+# Écrire dans la bd quand un nœud est down
+
+- Avec un ou plusieurs leader, on doit attendre un failover (reprise du leader).
+- Sans leader (exemple 3 réplicas)
+   - le client écrit en **parallèle** aux 3.
+   - Si 1 réplique est indisponible, **2 réplicas** réponde **ok**.
+   - Le nœud en retard lira ensuite une **valeur obsolète** → besoin de **réparation**.
+
+---
+
+### Pour résoudre le problème potentiel de valeur obsolète 
+  - une lecture à la base de données = plusieurs requêtes de lecture en parallèle (≠ replicas).
+  - des réponses ≠ peuvent être obtenues
+  - utilisation d'un numéro de version pour connaître la valeur la plus récente.
+
+---
+
+<center>
+
+![h:500](./img/quorum_w_r-read_repair.png)
+</center>
+
+---
+
+## Correction de valeurs obsolètes
+
+À terme, toutes les données doivent être copiées sur chaque réplica.
+
+### Read Repair
+- Lecture envoyée à **plusieurs réplicas**.
+- Si divergence : le client (ou le nœud) **réécrit** la version la plus récente vers les réplicas en retard.
+- Efficace pour les **clés fréquemment lues**.
+
+### Anti-Entropy
+- **Processus de fond** qui compare et recopie les données manquantes entre réplicas.
+- Pas d’ordre garanti, **latence** de rattrapage possible.
+- Tous les systèmes ne l’implémentent pas.
+
+---
+
+## Quorums de lecture/écriture
+
+- 3 paramètres
+   - **$n$** : réplicas
+   - **$w$** : acks d’écriture (nb requêtes synchrones)
+   - **$r$** : acks de lecture
+
+> Pour qu'une requête d'écriture ou de lecture soit déclarée valide, le nombre de nœuds qui confirment le bon traitement doit être <span class="math"> $> w$ </span>, respectivement <span class="math"> $> r$ </span>
 
 ---
 
