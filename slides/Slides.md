@@ -3898,7 +3898,7 @@ Difficile à garantir lorsqu'il y a **plusieurs partitions (leader)** :
 
 # Partie 08 — Réplication multi-leader
 
-## Réplication multi-leader, sans leader (P2P), introduction au quorum.
+## Réplication multi-leader
 
 ### 5DON4D — Bases de données avancées
 
@@ -4150,6 +4150,14 @@ Les deux writes **réussissent**, conflit détecté **plus tard**
 
 ---
 
+# Partie 09 — Réplication P2P
+
+## Réplication sans leader (P2P), quorum, problèmes de concurrence...
+
+### 5DON4D — Bases de données avancées
+
+---
+
 # Réplication sans leader
 
 ---
@@ -4185,7 +4193,7 @@ Les deux writes **réussissent**, conflit détecté **plus tard**
 ---
 
 ### Pour résoudre le problème potentiel de valeur obsolète 
-  - une lecture à la base de données = plusieurs requêtes de lecture en parallèle (≠ replicas).
+  - une lecture à la base de données = plusieurs requêtes de lecture en parallèle (sur ≠ replicas).
   - des réponses ≠ peuvent être obtenues
   - utilisation d'un numéro de version pour connaître la valeur la plus récente.
 
@@ -4218,10 +4226,771 @@ Les deux writes **réussissent**, conflit détecté **plus tard**
 
 - 3 paramètres
    - **$n$** : réplicas
-   - **$w$** : acks d’écriture (nb requêtes synchrones)
+   - **$w$** : acks d’écriture (nombre de requêtes "synchrones")
    - **$r$** : acks de lecture
 
 > Pour qu'une requête d'écriture ou de lecture soit déclarée valide, le nombre de nœuds qui confirment le bon traitement doit être <span class="math"> $> w$ </span>, respectivement <span class="math"> $> r$ </span>
+
+---
+
+### Quorum write & quorum read
+
+> Avec $w + r > n$, on s'attend à avoir une **valeur à jour**.
+
+Les lectures et écritures qui respectent ces valeurs *r* et *w* sont appelée *quorum read* et *quorum write*.
+
+> **Typiquement**
+> - *n impaire* et *w = r = (n + 1) / 2*
+> - configurables dans les bd semblables à la base de donnée Amazon Dynamo.
+
+---
+
+<div class="columns">
+<div>
+
+### ❌ $w + r \not>  n$
+
+<center>
+
+![h:350](./img/quorum_ko.svg)
+$r = 1$
+$w = 2$
+</center>
+
+</div>
+<div>
+
+### ✅ $w + r > n$
+
+<center>
+
+![h:350](./img/quorum_ok.svg)
+$r = 2$
+$w = 2$
+$\exists$ un nœud avec la dernière valeur
+</center>
+
+</div>
+</div>
+
+---
+
+### Réflexion
+
+- Si **$w < n$**, on peut encore traiter les écritures avec un nœud indisponible
+- Si **$r < n$**, on peut encore traiter les lectures avec un nœud indisponible
+- si **$n = 3$**, **$r = 2$** et **$w = 2$**, on peut tolérer un nœud indisponible
+- Normalement, les lectures et écritures sont envoyées à tous les nœuds en parallèle. Les paramètres **$r$**, **$w$** et **$n$** déterminent le nombre de nœuds qu'on attend.
+- Si le nombre de réponses reçue n'atteind pas le seuil désiré, les requêtes retournent une erreur.
+
+---
+
+<center>
+
+![h:450](./img/quorum_example.png)
+</center>
+
+> Au moins une valeur **à jour** sera lue.
+
+---
+
+### Cause d'indisponibilité d'un nœud
+
+- Crash d'un nœud,
+- erreur lors de l'écriture (disque plein),
+- problème réseau entre le nœud et le client,
+- ...
+
+---
+
+## Adapter **$r$** et **$w$**
+
+- **$w \nearrow$ $r \searrow$** : écritures plus strictes, lectures potentiellement plus rapides.
+- **$w \nearrow$ $r \searrow$** : lectures plus strictes, écritures potentiellement plus rapides.
+- On envoie aux **$n$** réplicas en parallèle, on attend **$w$** ou **$r$** réponses OK.
+
+On peut avoir $r + w \leq n$. Effet : 
+- *augmente* la disponibilité
+- *diminue* la cohérence (C'est-à-dire, $\nearrow$ chance de retourner des valeurs obsolètes)
+
+---
+
+# Limites du quorum
+
+Même avec **$w + r > n$** :
+- **Sloppy quorum** (voir plus loin) rompt l’overlap garanti.
+- Concurrence d’écritures → laquelle est supposée être la première ?
+- Conflit écriture/lecture en simultané → valeur incertaine.
+- Échecs partiels (disque plein, rollback partiel non effectué) → cas limites.
+- ⇒ plutôt de forte chance qu'une **garantie absolue**.
+
+> Qu'est-ce que la concurrence ?
+
+---
+
+
+<div class="columns">
+<div>
+
+### Concurrence lecture et écriture
+
+<center>
+
+![h:500](./img/quorum_concurrence_wr.svg)
+</center>
+
+
+</div>
+<div>
+
+### Échecs partiels
+
+<center>
+
+![h:500](./img/quorum_locals-fails.svg  )
+</center>
+
+</div>
+</div>
+
+---
+
+## Monitoring staleness
+
+À quel point mes données sont-elles obsolètes ?
+
+* Cas avec 1 leader
+
+  > - Ordre déterminé par le leader.
+  > - Replication log disponible.
+  >
+  > ⇒ log leader - log follower = lag du follower. (Pensez aux commits dans git).
+
+* Cas sans leader
+
+  > - Pas d'ordre.
+  > - Des données sont potentiellement très vieilles sans système anti-entropie.
+  > 
+  > => Pas de système de monitoring généralement mis en place.
+
+---
+
+# Sloppy Quorums et Hinted Handoff
+
+Dans le cas d'un cluster de grande taille, que faire s'il y a une panne local temporaire dans le réseau causant l'isolement de certains nœuds ?
+
+* retourner des erreurs pour chaque requête qui n'atteignement pas le quorum ?
+* accepter les requêtes d'écriture sur des nœuds atteignables, mais n'appartenant pas au nœuds « home ».
+
+> **Nœuds « home »**
+> Nœud designé pour le stockage d'une donnée.
+
+---
+
+<center>
+
+![h:280](./img/quorum_Sloppy.svg)
+</center>
+
+
+- **Sloppy quorum** : accepter $w$ et $r$ réponses **sur des nœuds atteignables**, pas forcément les nœuds « home ».
+- **Hinted handoff** : une fois le réseau rétabli, on **réachemine** vers les nœuds « home ».
+- Gain de **disponibilité** en écriture, mais **pas** de garantie de quorum strict (lire la dernière valeur) tant que le hinted handoff n’est pas terminé.
+
+---
+
+
+# Détection des écritures concurrentes
+
+- Sans ordre global, l’arrivée peut être **dans un ordre différent** selon les nœuds.
+- Objectif : être **cohérent à terme** (si possible sans **perdre** de données).
+- Nécessité d’identifier **concurrence vs causalité**.
+
+---
+
+## Mise en situation
+
+<center>
+
+![h:300](./img/concurrent_write-dynamo-style.png)
+</center>
+
+- Incohérence permanente. Le nœud 2 pense que la dernière valeur est **B** ; le noeud 3 pense qu'il s'agit de la valeur **A**.
+- Il n'y a pas vraiment de valeur "meilleure" qu'une autre.
+> Comment retrouver une convergence vers un état cohérent ?
+
+---
+
+## Last write win (LWW)
+
+- Résolution simple : garder la **plus récente** (timestamp/ID max) et **jeter** le reste.
+- ✅ Convergence
+- ❌ **Perte de données** (même si les writes ont été “ackés”), sensible au **clock skew**.
+- "Utilisable" si clé écrite une fois ⇒ **immuable** (e.g., UUID par write) ou si perte acceptable (**cache**).-> écriture concurrente
+
+> Écritures **concurrentes**
+> Si cela n'a pas vraiment de sens de dire qu'une écriture est plus récente qu'une autre, on parle d'écriture *concurrence*. (Ordre indéfini)
+
+---
+
+
+<div class="columns">
+<div>
+
+<center>
+
+### Happened before (Causalité)
+![h:300](./img/all_to_all_causality.png)
+</center>
+
+<small>A **happens-before** B si B **connaît** / **dépend** de A.</small>
+
+</div>
+<div>
+
+<center>
+
+### Concurrence
+![h:300](./img/concurrent_write-dynamo-style.png)
+</center>
+
+<small>Si A et B s’ignorent mutuellement → **concurrents**.</small>
+</div>
+</div>
+
+> Si une opération est dépendante d'une autre, elle doit écraser sa valeur. Sinon, il faut gérer le conflit.
+
+---
+
+<!-- _class: cite -->
+
+Il nous faut un algorithme pour déterminer si deux opérations sont concurrentes ou non.
+
+---
+
+## Réflexion (Concurrence, temps et relativité)
+
+* Le moment exacte ne suffit pas à déterminer s'il y a causalité.
+* En **physique (théorie de la relativité)** : Deux évènements qui ont lieu à une certaines distance ne peuvent pas avoir d'influence entre-eux si le temps qui séparent ces deux évènement est inférieur au temps nécessaire pour parcourir cette distance.
+* En **informatique** : même si le temps permet à la lumière de parcourir la distance il y a d'autres facteurs qui influence (mode offline: app calendrier...).
+
+---
+
+## Capturer le lien *happend before*.
+
+1. Algorithme avec 1 réplica.
+2. Algorithme étendu pour n réplicas.
+
+---
+
+## Gestion des conflits/causalités avec 1 réplica
+
+
+<div class="columns">
+<div>
+
+1. Ajout de `milk` par `client 1` (v1).
+2. Ajout de `eggs` par `client 2` (v2) (2 valeurs ≠ retournées).
+3. Ajout de `flour` par `client 1` (à partir de v1) (v3 avec 2 valeurs ≠ retournées).
+4. Fusion et ajout de `ham` par `client2` (à partir de v2) (v4 avec 2 valeurs ≠ retournées).
+  ⚠️ fusion de valeurs inférieures à la version de départ.
+5. Fusion et ajout de `bacon` (à partir de v3) (v5 avec 2 valeurs ≠ retournées)
+
+</div>
+<div>
+
+<center>
+
+![](./img/algo_happened-before_1_replica.png)
+</center>
+
+</div>
+</div>
+
+---
+
+<center>
+
+![h:300](./img/algo_happened-before_1_replica.png)
+</center>
+
+### Graphe de dépendance causale
+
+<center>
+
+![h:120](./img/causal_dependencies_graph.png)
+</center>
+
+<small>Les flèches indiquent quelle opération *arrive avant* (est causale de).</small>
+
+---
+
+- Pour vérifier si deux opérations sont concurrentes, il suffit de vérifier les numéros de version.
+
+**Exemples**
+
+- à l'étape 3 : 
+   - la valeur `[milk]` (v1) est remplacée par `[milk, flour]`,
+   - la valeur `[eggs]` (v2) est restée inchangée (*concurrence*).
+- à l'étape 5 : 
+   - la valeur `[milk, flour]` (v3) est remplacée par `[milk, flour, eggs, bacon]`,
+   - la valeur `[eggs, milk, ham]` (v4) est restée inchangée (*concurrence*).
+
+---
+
+### Étapes 
+
+- Le serveur maintient un numéro de version pour chaque clé (et chaque valeur). La version est incrémenté à chaque écriture.
+- Quand un client lit une clé, toutes les valeurs sont retournées.
+- Quand un client écrit (modifie) une clé, la version du l'ancienne lecture est inclue à la requête.
+- Quand le serveur reçoit un write avec une certaine version (*vx*), il peut écraser les valeurs avec une version *vy* qui vérifient *vy* ≤ *vx*.
+
+---
+
+## Gestion de conflit avec *n* réplicas (Version vectors)
+
+- Un **numéro de version par réplique** et par clé, transmis aux clients à la lecture, renvoyé à l’écriture.
+- Chaque réplica incrémente son numéro lorsqu'il y a une écriture et garde une trace des autres numéros lors du traitement d'une écriture.
+- Permet de savoir si une écriture vient après, avant ou en parallèle d’une autre.
+
+> La collection de ces numéros est appelée *vecteur de version*.
+
+---
+
+1. État initial
+   Valeur : "X"
+   Version vector : { A: 0, B: 0, C: 0 }
+2. A écrit : "Y"
+   Version vector : { A: 1, B: 0, C: 0 }
+   > Cette valeur inclut tout ce que A connaissait jusque-là, plus une nouvelle écriture.
+3. B écrit : "Z"
+   Version vector : { A: 0, B: 1, C: 0 }
+   > Ces deux écritures sont concurrentes, car :
+   >  A ne connaît pas la mise à jour de B
+   >
+   >  B ne connaît pas celle de A
+   >  → aucun des deux vecteurs ne “domine” l’autre.
+---
+
+4. Quand A et B synchronisent leurs états
+   Valeur 1 : "Y" { A: 1, B: 0, C: 0 }
+   Valeur 2 : "Z" { A: 0, B: 1, C: 0 }
+   > → Comme aucun vecteur n’est supérieur à l’autre,
+   > les deux sont conservés comme “siblings” (valeurs concurrentes).
+
+5. Lecture + résolution (ex : par fusion )
+   Version vector fusionné : { A: 1, B: 1, C: 0 } valeur "YZ"
+6. Écriture sur C
+   Nouvelle version : { A: 1, B: 1, C: 1 }
+
+---
+
+## Leaderless en quelques mots
+
+- **Leaderless** = haute **disponibilité** & **latence** maîtrisée, mais **cohérence** plus faible.
+- **Quorums** (r, w, n) → règlent un **compromis probabilité/latence**.
+- Concurrence → prévoir **détection** (version vectors) & **résolution** (merge/CRDTs).
+- **Sloppy quorum + hinted handoff** : robuste, mais retarde la visibilité globale.
+
+---
+
+# En résumé
+
+## Pourquoi répliquer les données ?
+
+- 🔥 **Haute disponibilité** → le système continue même si un nœud (ou un datacenter) tombe.
+- 📱 **Opération déconnectée** → permettre à une appli de fonctionner sans connexion réseau.
+- 🌍 **Latence réduite** → placer les données plus près géographiquement des utilisateurs.
+- 📈 **Scalabilité** → répartir les lectures sur plusieurs répliques pour soulager la charge.
+
+> *Objectif simple* : plusieurs copies cohérentes des mêmes données.
+> *Réalité* : problèmes de concurrence, retards, pannes et synchronisation complexes.
+
+---
+
+## Trois modèles de réplication
+
+| Modèle | Principe | Avantages | Inconvénients |
+|--------|-----------|------------|----------------|
+| 🟩 **Single Leader** | 1 seul nœud reçoit les écritures, réplique vers les autres | Simple, cohérent | Risque de perte si le leader tombe (asynchrone) |
+| 🟧 **Multi Leader** | Plusieurs leaders acceptent des écritures, se synchronisent | Tolérance aux pannes, utile multi-datacenter | ⚠️ Conflits d’écriture possibles |
+| 🟥 **Leaderless** | Tous les nœuds peuvent recevoir des écritures | Très disponible, pas de failover | Cohérence faible, détection/merge de conflits |
+
+> La **synchronicité** (synchronous vs asynchronous) influence directement
+> la cohérence et la perte potentielle de données en cas de panne.
+
+---
+
+## Cohérence et conflits
+
+### Modèles de cohérence utiles
+- **Read-after-write** → voir ses propres écritures immédiatement.
+- **Monotonic reads** → ne jamais « revenir dans le passé ».
+- **Consistent prefix** → garder l’ordre logique des événements.
+
+### Conflits d’écriture
+- Apparaissent avec les modèles multi-leader et leaderless.
+- **Détection** : *version vectors* (déterminer si deux écritures sont concurrentes).
+- **Résolution** : CRDTs ou fusion applicative pour convergence automatique.
+
+> 💡 Répliquer, c’est arbitrer entre **cohérence**, **disponibilité** et **performance**.
+
+---
+
+# Partie 10 — Partitionnement
+
+## Introduction au partitionnement, index
+
+### 5DON4D — Bases de données avancées
+
+---
+
+# Partitionnement (sharding)
+
+<!-- https://www.mongodb.com/docs/manual/core/sharding-choose-a-shard-key/#choose-a-shard-key -->
+
+---
+
+# Introduction
+
+Dans le chapitre précédent, nous avons vu **la réplication** :
+
+> **Réplication**
+> Plusieurs copies des mêmes données sur plusieurs nœuds.
+
+Mais pour des **très grands volumes** ou une **forte charge de requêtes**, la réplication ne suffit plus :
+
+> → il faut **découper les données** en *partitions* (aussi appelées *shards*).
+
+---
+
+## Qu’est-ce qu’une partition ?
+
+- Chaque donnée (ligne, document, enregistrement)
+  appartient **à une seule partition**.
+
+- Une partition = une *mini-database*
+  (mais le système supporte des opérations sur plusieurs partitions).
+
+---
+
+
+## **Objectif : Scalabilité**
+
+> Différentes partitions peuvent être placées sur différents nœuds dans un cluster.
+
+- Répartir les données sur plusieurs disques / machines
+- Répartir la charge de requêtes sur plusieurs processeurs
+- Permettre à chaque nœud de traiter **indépendamment** les requêtes d’une partition.
+
+---
+
+## Pourquoi partitionner ?
+
+- Un seul serveur ne suffit plus
+  - stockage trop grand
+  - trop de requêtes par seconde
+
+- Les partitions permettent :
+  - Scalabilité en **lecture**
+  - Scalabilité en **écriture**
+  - Scalabilité en **stockage**
+  - Possibilité de paralléliser certaines requêtes (analytique)
+
+📌 Utilisé depuis les années 80 (Teradata, NonStop SQL)
+📌 Massivement repris dans NoSQL & data warehouses modernes
+
+---
+
+## 🗺️ Plan du chapitre
+
+Dans ce chapitre :
+
+1. **Stratégies de partitionnement d'un grand ensemble de donnée**
+   - Range partitioning
+   - Hash partitioning
+   - Partitionnement des index
+
+2. **Rebalancing**
+   - Comment déplacer les partitions
+   - Ajout / suppression de nœuds
+
+3. **Request Routing**
+   - Comment savoir quel nœud contient quelle partition ?
+
+---
+
+<!-- _class: transition3 -->
+I. Partitionnement et réplication
+
+---
+
+## Partitionnement & Replication
+
+Le partitionnement est **souvent combiné** avec la réplication :
+
+- Chaque partition est stockée **sur plusieurs nœuds**
+  → pour une meilleure tolérance aux pannes
+- Même si une donnée appartient à **une seule partition**,
+  elle existe **en plusieurs copies**.
+
+> **Un nœud peut contenir plusieurs partitions**.
+
+---
+
+## Leaders & Followers dans les partitions
+
+Si on utilise un modèle **leader–follower** :
+
+- Chaque partition a **un leader** sur un nœud
+- Et **des followers** sur d’autres nœuds
+- Un même nœud peut être :
+  - leader pour certaines partitions
+  - follower pour d’autres
+
+📌 Tous les concepts du chapitre précédent sur la réplication s’appliquent aussi ici.
+🗒️ Pour simplifier, la suite du chapitre ignore la réplication.
+
+---
+
+<center>
+
+![h:400](./img/sharding-replication_leader-follower-stream.png)
+</center>
+
+> Combinaison de partitionnement et réplication : Chaque nœud agit comme un leader pour certaines partitions et comme un follower pour d'autres.
+
+---
+
+<!-- _class: transition3 -->
+II. Sharding de donnée type clé-valeur
+
+---
+
+## Comment partitionner ?
+
+Bien partitionner équivaut à
+
+- Répartir **équitablement** les données et la charge
+- Éviter qu’un nœud devienne le goulot d’étranglement
+  → phénomène de **skew** (déséquilibre)
+- Un partition très sollicitée = **hot spot**
+
+## 💡 Idée
+Répartir les clés **aléatoirement** ❌
+→ bonne répartition, mais impossible de savoir où lire → requêtes broadcast (requêtes envoyées en parallèle à tous les nœuds).
+
+---
+
+
+# Partitionnement par plage de clés
+
+<center>
+
+![h:400](./img/key-range_encyclopedia.png)
+</center>
+
+---
+
+## Principe
+
+- Chaque partition couvre une **plage continue de clés**
+   - ex. « de A à C », « de C à F », etc.
+- Analogie : les volumes d’une **encyclopédie papier**
+- Si les limites des plages sont connues :
+   - On peut déterminer immédiatement **dans quelle partition** se trouve une clé
+   - Et contacter **directement le bon nœud**
+
+---
+
+## Plages inégales = meilleure distribution
+
+- Les données réelles **ne sont pas uniformes**
+- Exemple :
+  - « A » et « B » ont énormément de mots
+  - « X », « Y », « Z » en ont très peu
+- Si on découpait naïvement « 2 lettres par tome »,
+  → certains volumes seraient énormes
+  → d’autres presque vides
+  → donc **mauvaise répartition de la charge**
+
+> 📌 **adapter les plages aux données réelles**
+> → limites choisies **manuellement** par un administrateur ou **automatiquement** par le système.
+
+---
+
+## ✅ Avantages du partitionnement par plage de clés
+
+Dans chaque partition, les clés sont **triées**. Pratique pour : 
+
+### Range scans
+
+  > **Exemples :** 
+  > - Rechercher toutes les mesures d’un ensemble de capteurs entre
+  >    `2025-01-01 00:00` et `2025-01-31 23:59`.
+  > - **Index concaténé**
+  >   Le clé elle-même sert d'index multi-colonnes pour récupérer des enregistrements liés en 1 requête.
+
+Cas d'utilisation :
+- Séries temporelles (logs, événement ordonnées),
+- données liées...
+
+---
+
+## ❌ Inconvénient : Création d'Hot Spots
+
+Si la clé = timestamp :
+- Les écritures arrivent *en temps réel*
+- Donc **toujours dans la même plage**
+- Donc **toujours dans la même partition**
+> **Conséquence :** 
+> - une partition surchargée (« hot spot ») 🐜,
+> - les autres restent presque inactives 🦗.
+
+---
+
+## Solution
+
+Ne pas utiliser directement le timestamp comme clé.
+
+### Ex : capteurs IoT
+❌ clé = `2025-11-19T10:12:53` → même partition
+✔️ clé = `capteur42:2025-11-19T10:12:53`
+
+Effets :
+- Partitionnement par **sensor_id** → répartition équilibrée
+- Tri secondaire par timestamp → range scans encore possibles
+  (1 requête par capteur, mais parfaitement scalable)
+
+---
+
+# Partitionnement par hashage de clé
+
+*Motivation :* éviter les **hot spots** présents avec le partitionnement par plage.
+
+💡 Idée : appliquer une **fonction de hachage** à la clé
+> Transforme une distribution déséquilibrée en distribution **uniforme** sur un grand espace numérique.
+
+**Exemple :**
+Un hash 32-bit → nombre entre 0 et 2<sup>32</sup>−1
+→ même si les chaînes sont proches, leur hash sont "aléatoires".
+
+---
+
+## Les exigences pour le hachage
+
+- Pas besoin de propriété cryptographique forte
+- Doit être:
+  - **déterministe**
+  - **uniformement distribué**
+  - Identique sur tous les nœuds (⚠️ attention aux hash intégrés)
+
+### Usages réels :
+- Cassandra, MongoDB → MD5
+- Voldemort → Fowler–Noll–Vo (FNV)
+
+> 💀 Java `hashCode()` ou Ruby `Object#hash`
+> → peuvent retourner des valeurs différentes entre processus.
+
+---
+
+<center>
+
+![](./img/partitioning_hash-key.png)
+</center>
+
+---
+
+## Perte des capacités de Range Scans
+
+Avec le partitionnement par hash :
+- Des clés proches donnent des hash complètement différents.
+- Elles se retrouvent donc dans **des partitions différentes**.
+- L’ordre naturel est **perdu**.
+
+Conséquences :
+- Requêtes de plages → doivent interroger **toutes les partitions**.
+- ⇒ ❌ Impossible d’effectuer un range scan efficace.
+
+Exemples :
+- MongoDB (mode hashed) → range query envoyé sur tous les nœuds
+- Riak, Couchbase, Voldemort → pas de range query sur la clé primaire
+
+---
+
+## Cassandra : Hash + Range dans un même modèle
+
+Cassandra utilise une **clé primaire composée** :
+
+> `PRIMARY KEY (partition_key, clustering_key1, clustering_key2, ...)`
+
+- Seul `partition_key` est hashé pour déterminer la partition
+
+- Les autres colonnes
+  → sont stockées **triées** dans la partition
+  → permettent des **range scans efficaces**
+
+---
+## Utilisation type d'une clé primaire composée : flux d’activité / réseaux sociaux
+
+Clé primaire :
+`(user_id, update_timestamp)`
+
+Résultat :
+- Tous les posts d’un utilisateur sont sur la même partition
+- Ordonnés par timestamp → parfait pour naviguer dans l’historique
+- Accès rapide :
+  - "Derniers posts"
+  - "Posts entre t1 et t2"
+
+Partitionnement :
+- Différents utilisateurs → différentes partitions → charge répartie
+
+---
+
+# Charge déséquilibrée & Hot Spots
+
+- Même avec un **partitionnement par hash**, certains scénarios créent des **hot spots**.
+- Exemple : un utilisateur célèbre déclenche
+  énormément de lectures/écritures sur *une seule clé*.
+- Résultat : toutes les requêtes convergent vers **la même partition** → surcharge.
+
+---
+
+- Le hash **uniformise la distribution des clés**,
+  **pas** le volume **d’accès par clé**.
+- Si toutes les écritures touchent la même clé :
+  - le hash produit toujours la **même valeur**
+  - → la même partition est sollicitée
+  - → apparition d’un **hot spot**
+- Cas typiques :
+  - Fil d’actualité d’un influenceur
+  - Publication « viral »
+  - Ressource fréquemment mise à jour
+
+---
+
+## Techniques pour réduire les hot spots
+
+### Partitionnement artificiel d’une hot key
+
+- Ajouter un **suffixe/préfixe aléatoire**
+  Ex. `user123:xx` (<span class="math">xx ∈ [00–99]</span>)
+- Répartit les écritures sur **100 partitions** au lieu d’une.
+
+### Inconvénients
+
+- Les lectures deviennent plus complexes :
+  - lire `user123:*`
+  - agréger les résultats
+- Nécessite du **bookkeeping** :
+  - suivre les quelques clés "chaudes" qui ont été divisées
+
+---
+
+> ⚠️ Implémentation dans l'application
+> - Les systèmes distribué actuels ne savent **pas** détecter automatiquement les clés chaudes.
+>   → Ce découpage est un compromis à faire dans **l’application**.
 
 ---
 
