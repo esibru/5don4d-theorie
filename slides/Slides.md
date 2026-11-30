@@ -4306,7 +4306,7 @@ $\exists$ un nœud avec la dernière valeur
 ## Adapter **$r$** et **$w$**
 
 - **$w \nearrow$ $r \searrow$** : écritures plus strictes, lectures potentiellement plus rapides.
-- **$w \nearrow$ $r \searrow$** : lectures plus strictes, écritures potentiellement plus rapides.
+- **$w \searrow$ $r \nearrow$** : lectures plus strictes, écritures potentiellement plus rapides.
 - On envoie aux **$n$** réplicas en parallèle, on attend **$w$** ou **$r$** réponses OK.
 
 On peut avoir $r + w \leq n$. Effet : 
